@@ -1,0 +1,1 @@
+The program uses an adaptive circular singly linked list for small step sizes and a balanced order-statistic binary tree for larger step sizes. CPU time and memory consumption are optimized through pipelined traversal, software prefetching, packed metadata, pointer-free leaf nodes, and buffered I/O, at the expense of increased implementation complexity.
