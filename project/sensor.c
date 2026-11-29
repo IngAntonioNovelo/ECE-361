@@ -1,4 +1,4 @@
-
+/* Read the simulated sensor and publish a rounded, timestamped reading atomically. */
 #include "sensor.h"
 #include "iom361_r4.h"
 
@@ -22,7 +22,7 @@ int sensor_read(
 		return -1;
 	}
 
-	/* Read temperature register. */
+	/* Read temperature register; rc is separate from its raw numeric contents. */
 	raw_temp = iom361_readReg(base, TEMP_REG, &rc);
 
 	if (rc != 0)
@@ -38,7 +38,8 @@ int sensor_read(
 		return -1;
 	}
 
-	/* Convert and round to one decimal place. */
+	/* Invert the AHT20 20-bit encoding, then round before threshold decisions.
+	   Threshold inputs such as 21.5 must survive quantization as 21.5. */
 	double temp_c =
 		(double)raw_temp / 1048576.0 * 200.0 - 50.0;
 

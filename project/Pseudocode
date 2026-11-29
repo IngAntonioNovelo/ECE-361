@@ -1,0 +1,355 @@
+ECE 361 PROJECT 5 — THERMOSTAT DATA FLOW AND ALGORITHMS
+====================================================
+
+PURPOSE
+    Replay a recorded world, one simulated second at a time.
+    Read temperature and humidity through iom361 registers, choose heating or
+    cooling using a table-driven FSM, protect compressor restarts, store each
+    result, accumulate state statistics, and print a trace OR moving averages.
+    No real time passes between ticks; the clock comes from the scenario.
+
+INPUTS AND THEIR MEANINGS
+    Command line:
+        thermostat scenario.txt
+            Produce one trace line per simulated tick.
+        thermostat scenario.txt --report
+            Suppress trace lines; print the moving-average report after replay.
+        Reject missing filenames, extra arguments, and unknown options.
+
+    Scenario text:
+        Ignore blank lines and text after '#'.
+        First data line: start <nonnegative Unix timestamp in decimal>
+        Remaining lines: tick temperature_C humidity_percent switches_hex
+        Example:
+            start 1791273600
+            0 19.5 45.0 0x1
+            2 21.5 45.0 0x1
+        The first row MUST have tick 0, so initial inputs are defined.
+        Later ticks must increase strictly; duplicate/decreasing ticks are errors.
+        Tick is elapsed seconds, not a second absolute timestamp.
+        Each row replaces all three physical inputs at its tick.
+        Missing ticks retain the previous row's inputs.
+        The last listed tick is processed and then replay stops.
+        Example above runs ticks 0, 1, 2, not merely the two listed rows.
+        Bit 0 of switches means SYSTEM_ON. Higher bits are masked by iom361,
+        which is initialized with exactly one switch.
+        Temperature/humidity must parse as finite floats; the hardware model
+        clamps values outside its encoding range. They do not evolve on their
+        own: switching on the furnace does not automatically warm the scenario.
+
+DATA REPRESENTATIONS AND OWNERSHIP
+    scenario_row:
+        tick: uintmax_t elapsed second from the file.
+        temp: float injected temperature in Celsius.
+        humidity: float injected percent relative humidity.
+        switches: uint32_t switch bits, parsed as hexadecimal.
+
+    application:
+        base: pointer to iom361's static register block; do NOT free it.
+        controller: current state, absolute compressor deadline, LED mask.
+        store: owned pointer to the opaque record BST.
+        stats: owned pointer to the opaque three-bucket statistics table.
+        report_mode: whether per-tick printing is suppressed.
+
+    reading_t:
+        timestamp: time_t, scenario start plus tick, interpreted in UTC.
+        temp_c and rh_pct: floats rounded to one decimal place.
+
+    record_t:
+        a reading_t plus the POST-TRANSITION FSM state and uint32_t status.
+        The store copies the record; it never retains a pointer to a local row.
+        Its unique key is reading.timestamp.
+
+    controller:
+        state: OFF, HEATING, COOLING, or LOCKOUT.
+        leds: bit 0 furnace, bit 1 compressor; never both on in valid operation.
+        lockout_until: time_t absolute earliest compressor restart time.
+        The deadline remains recorded even when state changes to OFF or HEATING.
+
+    statistics entry:
+        state, tick count (size_t), minimum and maximum temperature (floats).
+        The hash table owns entries and their chain nodes.
+
+START PROGRAM (main.c)
+    Validate command line.
+    Open scenario file for reading; on failure print an error to stderr and fail.
+    Initialize application pointers to NULL so partial cleanup is safe.
+    Initialize iom361 with one switch and two LEDs; check returned base and rc.
+    Disable iom361's console display to keep stdout suitable for comparisons.
+    Allocate empty store and statistics table.
+    Initialize controller: OFF, LED mask zero, lockout deadline zero.
+    If any setup step fails, skip replay and release whatever was allocated.
+
+READING AND VALIDATING TEXT (main.c)
+    read_line:
+        Read into a fixed 512-byte buffer with fgets.
+        Reject a line that does not fit; never accept a silently truncated row.
+        Strip inline comments, skip whitespace-only lines.
+        Return data-line / EOF / read-error as separate results.
+
+    parse_integer:
+        Reject leading plus/minus signs.
+        Convert using strtoumax with decimal base for time/tick and base 16
+        for switches. Require at least one digit and no trailing junk.
+        Check errno to catch out-of-range conversions.
+
+    parse_float:
+        Convert a complete token with strtof.
+        Reject conversion errors, trailing junk, NaN, and infinities.
+
+    read_start:
+        Require exactly two tokens: literal 'start' and its timestamp.
+        Check that the timestamp and a possible 120-second deadline fit time_t.
+
+    read_row:
+        Require exactly four tokens, not fewer or additional trailing data.
+        Parse tick, temperature, humidity, and switches.
+        Reject a switch integer larger than UINT32_MAX.
+        EOF is distinct from a malformed row.
+
+REPLAY LOOP (main.c)
+    Read start and initial row; require initial tick zero.
+    Read one future row as lookahead, or record EOF.
+    Set current simulated tick to 0.
+    LOOP:
+        Reject malformed lookahead or a future row not later than current row.
+        Compute checked time_t now = start + simulated tick.
+        Reserve another 120 seconds of representable time for the FSM deadline.
+        Run one complete tick using the current row's held physical inputs.
+        If there is no future row, this is the final tick: finish replay.
+        Otherwise increment simulated tick by one.
+        When simulated tick reaches the lookahead tick:
+            Promote lookahead to the current physical inputs.
+            Read another lookahead row.
+        Otherwise leave physical inputs unchanged for the gap.
+    This loop streams the scenario file; it does not allocate an input array.
+    A late input error can occur after earlier valid trace lines were printed.
+
+ONE TICK: INPUT -> SENSOR -> FSM -> OUTPUT -> RECORD (main.c)
+    1. Inject scenario temperature/humidity with _iom361_set_sensor1.
+       Inject switches with _iom361_set_switches.
+       These test-world setters belong only in replay and tests, not sensor/FSM.
+
+    2. sensor_read(base, now, &reading):
+        Validate base/output pointers.
+        Read TEMP_REG; check rc, not just the returned numeric value.
+        Read HUMID_REG; check rc.
+        Convert raw ST to Celsius: ST / 1048576.0 * 200.0 - 50.0.
+        Convert raw SRH to percent: SRH / 1048576.0 * 100.0.
+        Round both to nearest tenth before comparing against thresholds.
+        Set reading.timestamp = now.
+        Publish the entire reading only after BOTH register reads succeed.
+        On failure leave the caller's output reading unchanged.
+
+    3. Read SWITCHES_REG and check rc.
+       Extract bit 0 using HW1 get_field to obtain system_on.
+
+    4. Classify event from state, rounded temperature, enable, now, and deadline.
+       Fetch {next_state, action} from the state/event transition table.
+       Apply the action to controller LED mask/deadline and save next_state.
+       No register writes happen inside fsm.c.
+
+    5. Write the controller LED mask to LEDS_REG; check rc.
+       Build and write an enabled RGB register; check rc.
+       OFF: dim white (32,32,32).
+       HEATING: red (255,0,0).
+       COOLING: blue (0,0,255).
+       LOCKOUT: yellow (255,255,0).
+
+    6. Pack status using the ORIGINAL HW1 get_field/set_field implementation:
+        Begin with a zero word.
+        Bits 0-1 = enum value of post-transition state.
+        Bit 2 = furnace LED bit.
+        Bit 3 = compressor LED bit.
+        Bit 4 = system enable bit.
+        Bits 5-31 remain zero.
+        status_unpack extracts all fields for validation or future consumers.
+
+    7. Build record = {reading, post-transition state, status}.
+       Insert a COPY into the timestamp-keyed store; check success.
+       Update statistics for this post-transition state with reading.temp_c.
+       Each processed second contributes exactly ONE record and ONE state tick.
+
+    8. In trace mode, print the record and LED mask to stdout.
+       In report mode, store data but print nothing yet.
+       Any failed read, allocation, update, write, or print fails the replay.
+
+EVENT CLASSIFICATION (fsm.c)
+    FIRST, if system_on is false:
+        Return SYSTEM_OFF regardless of temperature/state/deadline.
+
+    If OFF:
+        temperature < 20.0 -> NEED_HEAT.
+        temperature > 23.0 -> COOL_BLOCKED if now < deadline, else NEED_COOL.
+        Otherwise HOLD (including exactly 20.0 and 23.0).
+
+    If HEATING:
+        temperature < 21.5 -> HOLD.
+        temperature >= 21.5 but <= 23.0 -> HEAT_DONE.
+        temperature > 23.0 -> NEED_COOL if deadline permits, else COOL_BLOCKED.
+        The higher stop threshold prevents rapid chatter around 20.0.
+
+    If COOLING:
+        temperature <= 21.5 -> COOL_DONE.
+        Otherwise HOLD.
+        A sudden drop into heating range stops cooling first; a later tick
+        may request heat. It does not start both actuators in the same tick.
+
+    If LOCKOUT:
+        temperature < 20.0 -> NEED_HEAT (compressor protection permits heat).
+        Otherwise, if now >= deadline:
+            temperature > 23.0 -> NEED_COOL.
+            otherwise -> LOCKOUT_EXPIRED.
+        Before expiry -> HOLD, even with high temperature.
+
+    Invalid state -> SYSTEM_OFF as a safe fallback.
+    Humidity is stored/reported in the trace but has no control threshold.
+
+TRANSITION TABLE AND ACTIONS (fsm.c)
+    Index table[current_state][event], not an if-chain choosing next states.
+    Each of the four state rows explicitly defines all eight event columns.
+    Invalid indexes return OFF + ALL_OFF before any array access.
+    Exact entries are listed in SPEC.md.
+
+    KEEP: retain current LED mask and deadline.
+    ALL_OFF: clear LED mask, preserve deadline.
+    HEAT_ON: assign furnace-only mask, preserve deadline.
+    COOL_ON: assign compressor-only mask, preserve deadline.
+    STOP_COOL_START_LOCKOUT:
+        clear LED mask;
+        set deadline = now + 120 seconds.
+    Save transition.next_state after applying a recognized action.
+    Reject NULL controller, invalid destination, or unknown action.
+    Starting/stopping cooling is requested by classification/table; the action
+    executor does not independently decide if cooling is permitted.
+
+RECORD STORE (store.c)
+    Opaque store owns an AVL-balanced BST and a total record count.
+    Each node owns a record copy, left/right child pointers, and cached height.
+    record_compare uses timestamp comparisons and returns -1/0/1.
+    Never subtract timestamps, which could overflow.
+
+    Insert:
+        Reject NULL arguments or count overflow.
+        Descend left for an earlier key and right for a later key.
+        Equal key -> return duplicate code 1, leave original record unchanged.
+        At an empty child allocate one node with copied record and height 1.
+        Allocation failure -> -1 without changing existing links/count.
+        Recompute ancestor heights on return.
+        If a subtree is taller by more than one, rotate to restore AVL balance.
+        A zigzag imbalance needs two rotations; a straight imbalance needs one.
+        Rotations relink existing nodes, so lookup pointers remain valid.
+        Increment store count only for a successful new insertion (return 0).
+
+    Find:
+        Compare target timestamp at each node and follow the matching branch.
+        Return a read-only store-owned record pointer, or NULL if absent.
+
+    Visit:
+        Recursively visit left subtree, current record callback, right subtree.
+        Records arrive at callbacks in increasing timestamp order.
+        A callback may read records, but must not insert/destroy the store.
+
+    Metadata and destruction:
+        Count and root's cached height take constant time.
+        Empty/NULL store has zero count/height; a leaf has height 1.
+        Postorder destruction frees children, parent, then store itself.
+        AVL balancing prevents ordered input from causing a linear-depth chain.
+
+STATE STATISTICS (aux.c)
+    Allocate exactly three bucket head pointers, initially NULL.
+    Hash valid state by state % 3:
+        bucket 0: OFF and LOCKOUT, intentionally colliding.
+        bucket 1: HEATING.
+        bucket 2: COOLING.
+    Each bucket is a linked chain, not a single overwritten entry.
+
+    Update(state, temperature):
+        Reject NULL table, invalid state, or nonfinite temperature.
+        Search the state's entire bucket chain.
+        If missing, allocate entry {state, ticks=1, min=temp, max=temp}.
+        Link it at the head only after allocation succeeds.
+        If present, reject tick-count overflow before changing the entry.
+        Increment ticks and adjust min/max as needed.
+        Equal/interior readings still increment ticks without changing extrema.
+
+    Lookup returns a read-only table-owned entry, or NULL if never observed.
+    Visit traverses every bucket and every chain node, in unspecified order.
+    Destroy saves each next pointer before freeing that node, then frees table.
+    Statistics remain internal; they do not add extra lines to trace/report.
+
+MOVING-AVERAGE REPORT (report.c)
+    Called only after successful replay in --report mode.
+    Default window W = 30, but report_write accepts another positive size.
+    Read records through store_visit only; never inspect private tree nodes.
+    Empty/short store -> no output and no window allocation.
+    Allocate W double slots for a circular buffer; validate multiplication size.
+    Initialize filled=0, next=0, sum=0, cadence=0, failed=false.
+
+    For each record in chronological order:
+        If a previous callback failed, do no further work.
+        Reject a nonfinite temperature.
+        If window full, subtract the oldest slot from sum.
+        Otherwise increment filled.
+        Write the new temperature into next slot; add it to sum.
+        Advance next slot, wrapping at W.
+        Advance cadence; reset it to zero on each tenth reading.
+        On a tenth-reading boundary AND filled == W:
+            average = sum / W.
+            Print the current record's UTC timestamp and average to 4 decimals.
+        Before W readings, never print a partial average.
+        No extra line is printed just because replay ends.
+
+    Example (ticks are zero-based, reading numbers are one-based):
+        Readings 1-10 at 18 C, 11-20 at 21 C, 21-30 at 24 C.
+        First average at reading 30 / tick 29 is (18+21+24)/3 = 21 C.
+        Reading 40 / tick 39 uses readings 11-40, not the first 30 again.
+        With W=9, first output is reading 10 using readings 2-10.
+    Free circular buffer, flush caller's output stream, report any error.
+    Do not close the caller's stream or destroy the store.
+
+CLOCK AND UTC FORMATTING (clock.c)
+    Parse start/tick as unsigned integers, but store actual timestamps as time_t.
+    Before addition check uintmax_t overflow for start+tick and another 120.
+    Convert result/deadline to time_t and check nonnegative round-trip values.
+    Reject unrepresentable times rather than accepting a wrapped clock.
+    Use gmtime followed by strftime, never localtime or the host wall clock.
+    Formatting buffer needs at least 20 bytes for date/time plus terminator.
+    On signed 32-bit time_t, 2038 dates approach the representable limit;
+    the 120-second reservation causes this program to reject unsafe inputs
+    before a future compressor deadline could overflow.
+
+OUTPUTS AND EXITS
+    Trace line example (HEATING enum=1, furnace bit=4, enable bit=16):
+        2026-10-06 08:00:00 state=HEATING temp=19.5 rh=45.0 leds=0x1 status=0x00000015
+    Report line example:
+        2026-10-06 08:00:29 average=21.0000
+    Hardware outputs:
+        LEDS_REG actuator bits and RGB_LED_REG state color each tick.
+    Stored outputs:
+        One record per processed second and cumulative statistics per state.
+        These exist only in memory, not in a binary file or extra stdout table.
+    Diagnostics:
+        Usage/open/parse/runtime/output errors go to stderr.
+        Return EXIT_SUCCESS only when all requested work and final I/O succeed.
+        Return EXIT_FAILURE on error; earlier streaming output may be partial.
+
+FINAL CLEANUP (main.c)
+    Close input and flush stdout independently; either failure makes exit fail.
+    Destroy all record-store nodes and its store structure.
+    Destroy every statistics collision chain and its table structure.
+    Do not free iom361's static board memory.
+    On allocation/setup failure, NULL-safe destructors handle partial resources.
+
+VERIFICATION AND EXPECTED OUTPUTS
+    make builds thermostat with C11, warnings enabled, and warnings as errors.
+    make test runs eleven C test programs and two shell suites, then prints
+    one combined passed/failed program count. Shell fixtures use temporary files.
+    The seven checked-in scenario/output pairs cover normal operation, repeated
+    state visits, exact thresholds, system-off priority, unexpected changes,
+    report warmup/sliding, and midnight rollover.
+    Expected traces use independently specified state intervals, not captured
+    application output. Report expectations use hand-calculated plateau means.
+    Dedicated tests exercise shared clock/status functions, and the every-state
+    statistics test checks entry counts, extrema, collision chains, and total
+    tick conservation. Sanitizer builds use a separate artifact directory.

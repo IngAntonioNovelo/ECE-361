@@ -1,4 +1,4 @@
-
+/* Boundary tests isolate event classification from hardware and table execution. */
 #include <assert.h>
 #include <stdio.h>
 

@@ -1,0 +1,17 @@
+# Reenter all states; expected totals: OFF=5 HEATING=3 COOLING=2 LOCKOUT=236 (246 ticks).
+start 1791273600
+# tick temperature_C humidity_percent switches_hex
+0 21.0 45.0 0x0
+1 19.5 45.0 0x1
+2 21.5 45.0 0x1
+3 23.5 45.0 0x1
+4 21.5 45.0 0x1
+5 19.0 45.0 0x1
+6 21.5 45.0 0x1
+7 24.0 45.0 0x1
+124 24.0 45.0 0x1
+125 21.5 45.0 0x1
+126 19.0 45.0 0x1
+127 21.5 45.0 0x1
+128 24.0 45.0 0x1
+245 21.0 45.0 0x1

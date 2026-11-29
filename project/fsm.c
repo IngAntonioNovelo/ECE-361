@@ -1,4 +1,4 @@
-
+/* Thermostat decisions: classify inputs, look up transitions, and apply actions. */
 #include "fsm.h"
 #include <stddef.h>
 

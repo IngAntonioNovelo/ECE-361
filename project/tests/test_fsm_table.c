@@ -1,4 +1,4 @@
-
+/* Transition-table tests verify both destination states and requested actions. */
 #include <assert.h>
 #include <stdio.h>
 

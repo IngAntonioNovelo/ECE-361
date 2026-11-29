@@ -1,4 +1,4 @@
-
+/* Integrate event selection and output actions across compressor restart delays. */
 #include <assert.h>
 #include <stdio.h>
 
@@ -31,7 +31,7 @@ static void run_tick(
 		controller, transition, now) == 0);
 
 	/* Furnace and compressor must never both be on. */
-	assert(controller->leds != 0x3u);
+	assert((controller->leds & 0x3u) != 0x3u);
 }
 
 /* Replay shutdown, restart, and heating during two compressor lockout periods. */

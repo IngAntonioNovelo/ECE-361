@@ -1,0 +1,24 @@
+# Toggle SYSTEM_ON from each state; exercise hot jumps and sudden cooling drops.
+start 1791273600
+# tick temperature_C humidity_percent switches_hex
+0 21.0 45.0 0x0
+1 19.0 45.0 0x1
+2 19.0 45.0 0x0
+3 24.0 45.0 0x1
+4 24.0 45.0 0x0
+5 24.0 45.0 0x1
+6 24.0 45.0 0x0
+7 24.0 45.0 0x1
+8 19.0 45.0 0x1
+9 24.0 45.0 0x1
+10 24.0 45.0 0x0
+11 24.0 45.0 0x1
+124 24.0 45.0 0x1
+125 19.0 45.0 0x1
+126 19.0 45.0 0x1
+127 24.0 45.0 0x1
+128 21.0 45.0 0x1
+245 21.0 45.0 0x1
+# While idle, exercise both enable edges without temperature demand.
+246 21.0 45.0 0x0
+247 21.0 45.0 0x1

@@ -1,4 +1,4 @@
-
+/* Sensor conversion tests use the unchanged iom361 model as the input source. */
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -6,11 +6,13 @@
 #include "sensor.h"
 #include "iom361_r4.h"
 
+/* Compare rounded floats with tolerance rather than binary exact equality. */
 static int close_float(float a, float b)
 {
 	return fabsf(a - b) < 0.001f;
 }
 
+/* Inject known sensor values, then verify readings and failure preservation. */
 int main(void)
 {
 	int rc;

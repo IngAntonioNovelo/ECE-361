@@ -1,4 +1,4 @@
-
+/* Thermostat states, events, actions, and persistent compressor protection. */
 #ifndef FSM_H
 #define FSM_H
 

@@ -1,0 +1,9 @@
+# Fifty readings: no output before reading 30; slide through five plateaus.
+start 1791273600
+# tick temperature_C humidity_percent switches_hex
+0 18.0 45.0 0x1
+10 21.0 45.0 0x1
+20 24.0 45.0 0x1
+30 27.0 45.0 0x1
+40 30.0 45.0 0x1
+49 30.0 45.0 0x1

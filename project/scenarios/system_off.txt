@@ -1,0 +1,17 @@
+# Rule 3: shutdown overrides heat/cool immediately; restart preserves lockout.
+start 1791273600
+# tick temperature_C humidity_percent switches_hex
+0 19.0 45.0 0x1
+1 19.0 45.0 0x0
+2 19.0 45.0 0x1
+3 21.5 45.0 0x1
+4 24.0 45.0 0x1
+5 24.0 45.0 0x0
+6 24.0 45.0 0x1
+124 24.0 45.0 0x1
+125 24.0 45.0 0x1
+126 24.0 45.0 0x0
+127 19.0 45.0 0x1
+128 19.0 45.0 0x0
+129 21.0 45.0 0x1
+130 21.0 45.0 0x0
